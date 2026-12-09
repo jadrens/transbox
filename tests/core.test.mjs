@@ -1756,6 +1756,42 @@ describe('background.ts integration', () => {
     assert.deepEqual(store.get('transboxCache'), { entries: {} });
   });
 
+  it('restores settings and vocabulary without the cache when the backup exceeds local storage quota', async (test) => {
+    const { chromeMock, sendRuntimeMessage, store } = chromeEnv;
+    const popup = { url: chromeMock.runtime.getURL('popup/popup.html') };
+    const local = chromeMock.storage.local;
+    const originalSet = local.set;
+    const quota = 10 * 1024 * 1024;
+    test.mock.method(local, 'set', async (items) => {
+      const next = new Map([...store, ...Object.entries(items)]);
+      const bytes = [...next].reduce((sum, [k, v]) =>
+        sum + Buffer.byteLength(k) + Buffer.byteLength(JSON.stringify(v)), 0);
+      if (bytes > quota) throw new Error('Resource::kQuotaBytes quota exceeded');
+      await originalSet(items);
+    });
+
+    const settings = { provider: 'llm', autoFallback: false, llm: { apiKey: 'fixture-key' } };
+    const words = [{ id: 'saved', word: 'hello', translation: '你好', time: 100 }];
+    await local.set({ settings, words });
+    globalThis.fetch = async () => jsonResponse({
+      choices: [{ message: { content: 'x'.repeat(quota) } }],
+    });
+    assert.equal((await sendRuntimeMessage({ type: 'TRANSLATE_BATCH', texts: ['large'] })).ok, true);
+    const { ok, backup } = await sendRuntimeMessage({ type: 'EXPORT_BACKUP' }, popup);
+    assert.equal(ok, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(backup)) > quota);
+
+    await sendRuntimeMessage({ type: 'CLEAR_CACHE' });
+    await sendRuntimeMessage({ type: 'CLEAR_WORDS' });
+    assert.deepEqual(await sendRuntimeMessage({ type: 'RESTORE_BACKUP', backup }, popup),
+      { ok: true, cacheRestored: false });
+    assert.equal(store.get('settings').llm.apiKey, 'fixture-key');
+    assert.deepEqual(store.get('words'), words);
+    assert.deepEqual(store.get('transboxCache').entries, {});
+    const after = await sendRuntimeMessage({ type: 'EXPORT_BACKUP' }, popup);
+    assert.equal(Object.keys(after.backup.data.transboxCache.entries).length, 0);
+  });
+
   it('rejects invalid versions, malformed backups and non-popup requests without writing', async () => {
     const { chromeMock, sendRuntimeMessage, store } = chromeEnv;
     const popup = { url: chromeMock.runtime.getURL('popup/popup.html') };

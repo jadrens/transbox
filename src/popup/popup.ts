@@ -2060,13 +2060,17 @@ backupFile.addEventListener('change', async () => {
     settingsPage.inert = true;
     try {
       await flushSave(false);
-      const r = await send<SimpleResponse>({ type: 'RESTORE_BACKUP', backup });
+      const r = await send<SimpleResponse & { cacheRestored?: boolean }>({ type: 'RESTORE_BACKUP', backup });
       if (!r?.ok) {
         hint(t('backupRestoreFailed'), false);
         return;
       }
       initialized = false;
-      if (await init().catch(() => false)) hint(t('backupRestored'), true);
+      const refreshed = await init().catch(() => false);
+      if (r.cacheRestored === false) {
+        const message = t('backupCacheSkipped');
+        hint(refreshed ? message : message + ' ' + t('backupRefreshFailed'), true);
+      } else if (refreshed) hint(t('backupRestored'), true);
       else hint(t('backupRefreshFailed'), false);
     } finally {
       settingsPage.inert = false;

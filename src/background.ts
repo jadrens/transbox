@@ -592,19 +592,30 @@ async function exportBackup(): Promise<Backup> {
   });
 }
 
-async function restoreBackup(data: BackupData): Promise<void> {
+async function restoreBackup(data: BackupData): Promise<boolean> {
   return withWordsLock(async () => {
     const restore = cacheChain.then(async () => {
       await ensureCache();
       const entries = currentCacheEntries(data.transboxCache.entries);
-      await chrome.storage.local.set({
+      const restored = {
         settings: normalizeSettings(data.settings),
         words: data.words,
         [CACHE_KEY]: { entries } satisfies CacheStore,
-      });
-      cacheMap = entries;
+      };
+      try {
+        await chrome.storage.local.set(restored);
+        cacheMap = entries;
+        return true;
+      } catch (err) {
+        if (!(err instanceof Error) || !/(?:QUOTA_BYTES|Resource::kQuotaBytes) quota exceeded/.test(err.message) ||
+          Object.keys(entries).length === 0) throw err;
+        const empty: Record<string, CacheEntry> = Object.create(null);
+        await chrome.storage.local.set({ ...restored, [CACHE_KEY]: { entries: empty } });
+        cacheMap = empty;
+        return false;
+      }
     });
-    cacheChain = restore.catch(() => undefined);
+    cacheChain = restore.then(() => undefined, () => undefined);
     return restore;
   });
 }
@@ -1223,8 +1234,8 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
               if (msg.type === 'EXPORT_BACKUP') {
                 sendResponse({ ok: true, backup: await exportBackup() });
               } else {
-                await restoreBackup(msg.backup.data);
-                sendResponse({ ok: true });
+                const cacheRestored = await restoreBackup(msg.backup.data);
+                sendResponse({ ok: true, cacheRestored });
               }
             } catch {
               sendResponse({
