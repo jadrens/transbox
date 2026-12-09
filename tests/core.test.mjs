@@ -15,6 +15,7 @@ await esbuild.build({
     types: join(rootDir, 'src/types.ts'),
     i18n: join(rootDir, 'src/i18n.ts'),
     hotkey: join(rootDir, 'src/hotkey.ts'),
+    latex: join(rootDir, 'src/latex.ts'),
     'translate-provider': join(rootDir, 'src/provider/translate-provider.ts'),
     background: join(rootDir, 'src/background.ts'),
   },
@@ -34,7 +35,76 @@ after(() => {
 const typesMod = await import(pathToFileURL(join(buildDir, 'types.mjs')).href);
 const i18nMod = await import(pathToFileURL(join(buildDir, 'i18n.mjs')).href);
 const hotkeyMod = await import(pathToFileURL(join(buildDir, 'hotkey.mjs')).href);
+const { findFormulas, renderLatex } = await import(pathToFileURL(join(buildDir, 'latex.mjs')).href);
 const providerMod = await import(pathToFileURL(join(buildDir, 'translate-provider.mjs')).href);
+
+describe('LaTeX rendering', () => {
+  it('recognizes inline and display LaTeX, including multiline equations', () => {
+    const input = 'Inline $x_1$ and \\(y^2\\).\n$$\n\\frac{a}{b}\n$$\n\\[z\\]';
+    assert.deepEqual(
+      [...findFormulas(input)].map(({ start, end, tex, display }) => [
+        input.slice(start, end), tex.trim(), display,
+      ]),
+      [
+        ['$x_1$', 'x_1', false],
+        ['\\(y^2\\)', 'y^2', false],
+        ['$$\n\\frac{a}{b}\n$$', '\\frac{a}{b}', true],
+        ['\\[z\\]', 'z', true],
+      ]
+    );
+  });
+
+  it('leaves currency, escaped dollars, incomplete formulas, code, and link destinations alone', () => {
+    const input = [
+      'The price is $5–$10; escaped: \\$v\\$.',
+      'Example: \x60$code$\x60',
+      '  \x60\x60\x60tex',
+      '$fenced$',
+      '  \x60\x60\x60',
+      '[Math $label$](https://example.test/$query$)',
+      '\\[unfinished',
+      '$valid$',
+    ].join('\n');
+    assert.deepEqual([...findFormulas(input, true)].map(({ tex }) => tex), ['label', 'valid']);
+  });
+
+  it('renders native MathML and keeps invalid formulas and surrounding text literal', () => {
+    const doc = {
+      createElement: (name) => node(name),
+      createElementNS: (namespace, name) => node(name, namespace),
+      createTextNode: (data) => ({ name: '#text', data }),
+      createDocumentFragment: () => node('#fragment'),
+    };
+    function node(name, namespace) {
+      return {
+        name,
+        namespace,
+        ownerDocument: doc,
+        style: {},
+        attributes: {},
+        children: [],
+        setAttribute(key, value) { this.attributes[key] = value; },
+        appendChild(child) { this.children.push(child); },
+        replaceChildren(...children) { this.children = children; },
+      };
+    }
+    globalThis.document = doc;
+    try {
+      const container = doc.createElement('div');
+      renderLatex(container, 'Text <b> $x_1$ $$\\frac{a}{b}$$ $\\notacommand$');
+      const [prefix, inline, , block, , fallback] = container.children[0].children;
+      assert.equal(prefix.data, 'Text <b> ');
+      const inlineMath = inline.children[0].children[0];
+      assert.equal(inlineMath.name, 'math');
+      assert.equal(inlineMath.namespace, 'http://www.w3.org/1998/Math/MathML');
+      assert.equal(inlineMath.attributes.display, undefined);
+      assert.equal(block.children[0].children[0].attributes.display, 'block');
+      assert.equal(fallback.data, '$\\notacommand$');
+    } finally {
+      delete globalThis.document;
+    }
+  });
+});
 
 // ============================================================
 // 1. types.ts & hotkey.ts

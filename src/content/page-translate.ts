@@ -8,6 +8,7 @@
 // ============================================================
 
 import { setUILang, t } from '../i18n';
+import { renderLatex } from '../latex';
 import { resolveTargetLang } from '../types';
 import type { Settings, UILang } from '../types';
 
@@ -322,7 +323,7 @@ import type { Settings, UILang } from '../types';
     while (seg.firstChild) seg.removeChild(seg.firstChild);
 
     if (bilingual) {
-      seg.appendChild(document.createTextNode(d.original));
+      renderLatex(seg, d.original);
       const trans = document.createElement('span');
       trans.setAttribute('data-tb-trans', '');
       // 内联样式：跨 Shadow DOM 边界也生效，且不被页面 CSS 覆盖；
@@ -331,10 +332,10 @@ import type { Settings, UILang } from '../types';
         'opacity:.78;margin-left:.45em;' +
         (d.trailing ? 'margin-right:.35em;' : '') +
         'border-left:2px solid #2f6fed;padding-left:.45em;font-style:normal;color:inherit;';
-      trans.appendChild(document.createTextNode(d.translated));
+      renderLatex(trans, d.translated);
       seg.appendChild(trans);
     } else {
-      seg.appendChild(document.createTextNode(d.leading + d.translated + d.trailing));
+      renderLatex(seg, d.leading + d.translated + d.trailing);
     }
   }
 

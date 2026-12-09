@@ -14,6 +14,7 @@ import {
   isLocalLLMUrl,
 } from '../types';
 import { applyDomI18n, getUILang, presetLabel, providerLabel, setUILang, t } from '../i18n';
+import { renderLatex } from '../latex';
 import type {
   AIQuickPrompt,
   AskAIResponse,
@@ -1102,7 +1103,7 @@ async function testAIPrompt(item: AIQuickPrompt, btn?: HTMLButtonElement): Promi
       provider: item.provider || undefined,
     });
     if (r?.ok && r.answer) {
-      hint(t('aiTestOk', { name: label, preview: r.answer.slice(0, 32) }), true);
+      hint(t('aiTestOk', { name: label, preview: r.answer.slice(0, 32) }), true, true);
     } else {
       hint(t('aiTestFailed', { name: label, err: r?.error || t('unknownError') }), false);
     }
@@ -1631,10 +1632,11 @@ window.addEventListener('pagehide', () => {
   void flushSave(false);
 });
 
-function hint(text: string, ok: boolean): void {
+function hint(text: string, ok: boolean, mathPreview = false): void {
   const bar = $('#toast-bar');
   const el = $('#toast-text');
-  el.textContent = text;
+  if (mathPreview) renderLatex(el, text);
+  else el.textContent = text;
   el.className = 'hint' + (ok ? '' : ' err');
   bar.classList.toggle('hidden', !text);
   if (hintTimer !== undefined) clearTimeout(hintTimer);
@@ -1735,7 +1737,7 @@ async function testProvider(
       noFallback: true,
     });
     if (r?.ok) {
-      hint(t('testOk', { label, preview: (r.results?.[0] ?? '').slice(0, 30) }), true);
+      hint(t('testOk', { label, preview: (r.results?.[0] ?? '').slice(0, 30) }), true, true);
     } else {
       hint(t('testFailed', { label, err: r?.error || t('unknownError') }), false);
     }
@@ -1820,11 +1822,11 @@ async function renderWords(): Promise<void> {
 
     const word = document.createElement('div');
     word.className = 'word';
-    word.textContent = w.word || t('wordNoSource');
+    renderLatex(word, w.word || t('wordNoSource'));
 
     const trans = document.createElement('div');
     trans.className = 'trans';
-    trans.textContent = w.translation || '';
+    renderLatex(trans, w.translation || '');
 
     const meta = document.createElement('div');
     meta.className = 'meta';
