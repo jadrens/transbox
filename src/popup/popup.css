@@ -472,6 +472,15 @@ input[type='checkbox'] {
 }
 .hint { font-size: 11px; color: var(--success); }
 .hint.err { color: var(--danger); }
+#backup-confirm {
+  max-width: 290px;
+  color: var(--fg);
+  background: var(--input-bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+}
+#backup-confirm p { margin: 0 0 10px; }
+#backup-confirm::backdrop { background: rgba(0, 0, 0, .35); }
 .keys { margin-top: 8px; font-size: 11px; line-height: 1.6; }
 
 /* ---------------- 统一服务列表（0.7.0：勾选即并发显示，含内置/新增引擎与多 LLM） ---------------- */

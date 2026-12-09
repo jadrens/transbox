@@ -17,6 +17,8 @@ import {
   isCustomLLMId,
   findCustomLLM,
 } from './provider/translate-provider';
+import { BACKUP_FORMAT, BACKUP_VERSION, CACHE_MAX, MAX_WORDS, isBackup } from './backup';
+import type { Backup, BackupData, CacheEntry } from './backup';
 import { t } from './i18n';
 import { DEFAULT_AI_PROMPTS, STREAM_PORT_NAME, resolveTargetLang } from './types';
 import type { TranslateOpts } from './provider/translate-provider';
@@ -113,9 +115,6 @@ type Message = Record<string, any> | undefined;
 const MAX_BATCH_ITEMS = 50;
 const MAX_BATCH_CHARS = 4000;
 
-// 生词本上限
-const MAX_WORDS = 5000;
-
 // ---------------- 小工具：安全取值 / 错误信息 ----------------
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -174,8 +173,12 @@ async function getSettings(): Promise<Settings> {
   const { settings } = (await chrome.storage.local.get('settings')) as {
     settings?: Record<string, unknown> | null;
   };
-  const s: Record<string, unknown> = settings || {};
+  const merged = normalizeSettings(settings || {});
+  cachedUiLang = merged.uiLang ?? 'auto';
+  return merged;
+}
 
+function normalizeSettings(s: Record<string, unknown>): Settings {
   // 保留服务配置块等额外键
   const merged = { ...s } as Settings;
 
@@ -192,7 +195,6 @@ async function getSettings(): Promise<Settings> {
   merged.bilingual = boolOr(s.bilingual, DEFAULT_FIELDS.bilingual);
   merged.theme = pickTheme(s.theme, DEFAULT_FIELDS.theme);
   merged.uiLang = pickUILang(s.uiLang, DEFAULT_FIELDS.uiLang);
-  cachedUiLang = merged.uiLang;
   merged.llmStream = boolOr(s.llmStream, DEFAULT_FIELDS.llmStream);
   // 0.5.0 / 0.7.0：统一服务列表与多服务并发显示
   merged.multiEnabled = boolOr(s.multiEnabled, DEFAULT_FIELDS.multiEnabled);
@@ -316,15 +318,7 @@ async function getSettings(): Promise<Settings> {
 
 const CACHE_KEY = 'transboxCache';
 const CACHE_TTL = 7 * 24 * 60 * 60 * 1000; // 7 天
-const CACHE_MAX = 500;
-
-interface CacheEntry {
-  v: string[]; // 译文数组
-  t: number; // 写入时间戳
-}
-interface CacheStore {
-  entries: Record<string, CacheEntry>;
-}
+type CacheStore = BackupData['transboxCache'];
 
 let cacheMap: Record<string, CacheEntry> | null = null; // null = 尚未从 storage 加载
 let cacheLoad: Promise<Record<string, CacheEntry>> | null = null;
@@ -345,11 +339,16 @@ async function loadCache(): Promise<Record<string, CacheEntry>> {
     transboxCache?: CacheStore | null;
   };
   const raw = (transboxCache?.entries ?? {}) as Record<string, unknown>;
-  const out: Record<string, CacheEntry> = {};
+  return currentCacheEntries(raw);
+}
+
+function currentCacheEntries(raw: Record<string, unknown>): Record<string, CacheEntry> {
+  const out: Record<string, CacheEntry> = Object.create(null);
   const now = Date.now();
   for (const [k, e] of Object.entries(raw)) {
     const entry = e as Partial<CacheEntry> | null;
-    if (!entry || !Array.isArray(entry.v) || typeof entry.t !== 'number') continue;
+    if (!k.includes('|') || !entry || !Array.isArray(entry.v) ||
+      typeof entry.t !== 'number' || !Number.isFinite(entry.t) || entry.t < 0) continue;
     if (now - entry.t >= CACHE_TTL) continue;
     if (!(entry.v as unknown[]).every((x) => typeof x === 'string')) continue;
     out[k] = { v: (entry.v as string[]).slice(), t: entry.t };
@@ -383,7 +382,7 @@ let cachePersistTimer: ReturnType<typeof setTimeout> | undefined;
 function persistCache(m: Record<string, CacheEntry>): Promise<void> {
   cacheChain = cacheChain
     .then(() => {
-      if (typeof chrome === 'undefined' || !chrome?.storage?.local) return;
+      if (m !== cacheMap || typeof chrome === 'undefined' || !chrome?.storage?.local) return;
       return chrome.storage.local.set({ [CACHE_KEY]: { entries: { ...m } } satisfies CacheStore });
     })
     .catch((e) => {
@@ -431,16 +430,12 @@ async function writeCache(key: string, v: string[]): Promise<void> {
 
 /** 清空内存与 storage，返回清掉的条目数 */
 async function clearCache(): Promise<number> {
-  if (cachePersistTimer !== undefined) {
-    clearTimeout(cachePersistTimer);
-    cachePersistTimer = undefined;
-  }
-  const m = await ensureCache();
-  const count = Object.keys(m).length;
-  for (const k of Object.keys(m)) delete m[k];
-  // 删除动作排到所有待写操作之后，避免被之前的写回重新覆盖
+  let count = 0;
   cacheChain = cacheChain
-    .then(() => {
+    .then(async () => {
+      const m = await ensureCache();
+      count = Object.keys(m).length;
+      cacheMap = Object.create(null);
       if (typeof chrome === 'undefined' || !chrome?.storage?.local) return;
       return chrome.storage.local.remove(CACHE_KEY);
     })
@@ -577,6 +572,40 @@ async function importWords(items: unknown[]): Promise<ImportResponse> {
     }
     if (added > 0) await chrome.storage.local.set({ words: words.slice(0, MAX_WORDS) });
     return { ok: true, added, skipped };
+  });
+}
+
+async function exportBackup(): Promise<Backup> {
+  return withWordsLock(async () => {
+    const { settings, words } = (await chrome.storage.local.get(['settings', 'words'])) as
+      Partial<Pick<BackupData, 'settings' | 'words'>>;
+    const cache = await ensureCache();
+    return {
+      format: BACKUP_FORMAT,
+      version: BACKUP_VERSION,
+      data: {
+        settings: settings ?? {},
+        words: words ?? [],
+        transboxCache: { entries: currentCacheEntries(cache) },
+      },
+    };
+  });
+}
+
+async function restoreBackup(data: BackupData): Promise<void> {
+  return withWordsLock(async () => {
+    const restore = cacheChain.then(async () => {
+      await ensureCache();
+      const entries = currentCacheEntries(data.transboxCache.entries);
+      await chrome.storage.local.set({
+        settings: normalizeSettings(data.settings),
+        words: data.words,
+        [CACHE_KEY]: { entries } satisfies CacheStore,
+      });
+      cacheMap = entries;
+    });
+    cacheChain = restore.catch(() => undefined);
+    return restore;
   });
 }
 
@@ -1181,6 +1210,30 @@ chrome.runtime.onMessage.addListener((msg: Message, sender, sendResponse) => {
         }
         case 'IMPORT_WORDS': {
           sendResponse(await importWords(Array.isArray(msg.items) ? msg.items : []));
+          break;
+        }
+        case 'EXPORT_BACKUP':
+        case 'RESTORE_BACKUP': {
+          if (sender.url !== chrome.runtime.getURL('popup/popup.html') || sender.tab) {
+            sendResponse({ ok: false, error: t('errUnknownMessage', undefined, cachedUiLang) });
+          } else if (msg.type === 'RESTORE_BACKUP' && !isBackup(msg.backup)) {
+            sendResponse({ ok: false, error: t('backupInvalid', undefined, cachedUiLang) });
+          } else {
+            try {
+              if (msg.type === 'EXPORT_BACKUP') {
+                sendResponse({ ok: true, backup: await exportBackup() });
+              } else {
+                await restoreBackup(msg.backup.data);
+                sendResponse({ ok: true });
+              }
+            } catch {
+              sendResponse({
+                ok: false,
+                error: t(msg.type === 'EXPORT_BACKUP' ? 'backupExportFailed' : 'backupRestoreFailed',
+                  undefined, cachedUiLang),
+              });
+            }
+          }
           break;
         }
         case 'CLEAR_CACHE': {
