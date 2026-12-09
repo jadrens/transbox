@@ -16,6 +16,8 @@ import {
   STREAM_PORT_NAME,
 } from '../types';
 import { applyDomI18n, getUILang, providerLabel, setUILang, t } from '../i18n';
+import { appendFormula, findFormulas, renderLatex } from '../latex';
+import type { Formula } from '../latex';
 import type {
   Settings,
   SettingsResponse,
@@ -1476,10 +1478,15 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
   const INLINE_MD_RE =
     /`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\s\n]+)\)|\*\*([^*\n]+)\*\*|__([^_\n]+)__|~~([^~\n]+)~~|\*([^*\n]+)\*/g;
 
-  function appendInlineMd(parent: HTMLElement, text: string, depth = 0): void {
+  function appendInlineMd(
+    parent: HTMLElement,
+    text: string,
+    appendText: (parent: HTMLElement, text: string) => void,
+    depth = 0
+  ): void {
     if (!text) return;
     if (depth > 2) {
-      parent.appendChild(document.createTextNode(text));
+      appendText(parent, text);
       return;
     }
     let lastIndex = 0;
@@ -1487,7 +1494,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
     let m: RegExpExecArray | null;
     while ((m = re.exec(text)) !== null) {
       if (m.index > lastIndex) {
-        parent.appendChild(document.createTextNode(text.slice(lastIndex, m.index)));
+        appendText(parent, text.slice(lastIndex, m.index));
       }
       if (m[1] !== undefined) {
         const code = document.createElement('code');
@@ -1499,35 +1506,56 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
           a.href = m[3];
           a.target = '_blank';
           a.rel = 'noopener noreferrer';
-          appendInlineMd(a, m[2], depth + 1);
+          appendInlineMd(a, m[2], appendText, depth + 1);
           parent.appendChild(a);
         } else {
-          parent.appendChild(document.createTextNode(m[2]));
+          appendText(parent, m[2]);
         }
       } else if (m[4] !== undefined || m[5] !== undefined) {
         const strong = document.createElement('strong');
-        appendInlineMd(strong, m[4] ?? m[5], depth + 1);
+        appendInlineMd(strong, m[4] ?? m[5], appendText, depth + 1);
         parent.appendChild(strong);
       } else if (m[6] !== undefined) {
         const del = document.createElement('del');
-        appendInlineMd(del, m[6], depth + 1);
+        appendInlineMd(del, m[6], appendText, depth + 1);
         parent.appendChild(del);
       } else if (m[7] !== undefined) {
         const em = document.createElement('em');
-        appendInlineMd(em, m[7], depth + 1);
+        appendInlineMd(em, m[7], appendText, depth + 1);
         parent.appendChild(em);
       }
       lastIndex = re.lastIndex;
     }
     if (lastIndex < text.length) {
-      parent.appendChild(document.createTextNode(text.slice(lastIndex)));
+      appendText(parent, text.slice(lastIndex));
     }
   }
 
   /** 纯 DOM Markdown 渲染（零 innerHTML，仅允许 http/https 链接） */
   function renderMarkdown(container: HTMLElement, raw: string): void {
     const frag = document.createDocumentFragment();
-    const lines = raw.replace(/\r\n?/g, '\n').split('\n');
+    raw = raw.replace(/\r\n?/g, '\n');
+    let marker = '\u0000';
+    while (raw.includes(marker)) marker += '\u0000';
+    const formulas = new Map<string, Formula>();
+    let masked = '';
+    let end = 0;
+    for (const formula of findFormulas(raw, true)) {
+      const token = marker + formulas.size + marker;
+      formulas.set(token, formula);
+      masked += raw.slice(end, formula.start) + token;
+      end = formula.end;
+    }
+    const lines = (masked + raw.slice(end)).split('\n');
+    const markerPattern = new RegExp(`(${marker}\\d+${marker})`);
+    const appendText = (parent: HTMLElement, text: string): void => {
+      for (const part of text.split(markerPattern)) {
+        if (!part) continue;
+        const formula = formulas.get(part);
+        if (formula) appendFormula(parent, formula, raw.slice(formula.start, formula.end));
+        else parent.appendChild(document.createTextNode(part));
+      }
+    };
     let i = 0;
 
     const flushPara = (buf: string[]): void => {
@@ -1535,7 +1563,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
       const p = document.createElement('p');
       buf.forEach((line, idx) => {
         if (idx > 0) p.appendChild(document.createElement('br'));
-        appendInlineMd(p, line);
+        appendInlineMd(p, line, appendText);
       });
       frag.appendChild(p);
       buf.length = 0;
@@ -1572,7 +1600,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
         flushPara(para);
         const tag = `h${heading[1].length}` as 'h1' | 'h2' | 'h3' | 'h4';
         const h = document.createElement(tag);
-        appendInlineMd(h, heading[2]);
+        appendInlineMd(h, heading[2], appendText);
         frag.appendChild(h);
         i++;
         continue;
@@ -1595,7 +1623,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
         }
         bqLines.forEach((bl, idx) => {
           if (idx > 0) bq.appendChild(document.createElement('br'));
-          appendInlineMd(bq, bl);
+          appendInlineMd(bq, bl, appendText);
         });
         frag.appendChild(bq);
         continue;
@@ -1608,7 +1636,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
           const liMatch = /^\s*[-*+]\s+(.*)$/.exec(lines[i]);
           if (!liMatch) break;
           const li = document.createElement('li');
-          appendInlineMd(li, liMatch[1]);
+          appendInlineMd(li, liMatch[1], appendText);
           ul.appendChild(li);
           i++;
         }
@@ -1623,7 +1651,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
           const liMatch = /^\s*\d+[.)]\s+(.*)$/.exec(lines[i]);
           if (!liMatch) break;
           const li = document.createElement('li');
-          appendInlineMd(li, liMatch[1]);
+          appendInlineMd(li, liMatch[1], appendText);
           ol.appendChild(li);
           i++;
         }
@@ -1665,7 +1693,8 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
       renderMarkdown(ui.result, text);
     } else {
       ui.result.className = 'result' + (isError ? ' error' : '');
-      ui.result.textContent = text;
+      if (isError) ui.result.textContent = text;
+      else renderLatex(ui.result, text);
     }
     clampToViewport();
   }
@@ -1814,9 +1843,8 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
 
     slot.bodyEl.className =
       'mcard-body' + (ok ? '' : ' error') + (opts.isMain ? ' main' : '');
-    slot.bodyEl.textContent = ok
-      ? (value || t('panelCardEmpty'))
-      : (res?.error || t('panelCardFailed'));
+    if (ok) renderLatex(slot.bodyEl, value || t('panelCardEmpty'));
+    else slot.bodyEl.textContent = res?.error || t('panelCardFailed');
 
     return ok;
   }
@@ -1866,10 +1894,12 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
         const box = ui.result;
         box.className = 'result';
         box.textContent = '';
-        ui.src.textContent =
+        renderLatex(
+          ui.src,
           (opts?.fromOCR ? t('toastOcrPrefix') : '') +
-          text.slice(0, 60) +
-          (text.length > 60 ? '…' : '');
+            text.slice(0, 60) +
+            (text.length > 60 ? '…' : '')
+        );
         if (!opts?.fromOCR) setBadge(t('panelBadgeMulti', { count: activeProviders.length }));
 
         const total = activeProviders.length;
@@ -1906,7 +1936,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
             const updater = createFrameUpdater(() => {
               if (isStale()) return;
               slot.bodyEl.className = 'mcard-body streaming' + (isMain ? ' main' : '');
-              slot.bodyEl.textContent = streamed;
+              renderLatex(slot.bodyEl, streamed);
               scheduleStreamLayout();
             });
             r = await streamWithFallback<TranslateResponse>({
@@ -2013,7 +2043,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
         const updater = createFrameUpdater(() => {
           if (seq !== reqSeq || !ui) return;
           ui.result.className = 'result streaming';
-          ui.result.textContent = streamed;
+          renderLatex(ui.result, streamed);
           scheduleStreamLayout();
         });
         r = await streamWithFallback<TranslateResponse>({
@@ -2070,7 +2100,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
         syncBadgeFromSettings(r.provider);
         setResult(lastResult, false);
         const prefix = opts?.fromOCR ? t('toastOcrPrefix') : r.provider?.mock ? 'mock · ' : '';
-        ui.src.textContent = prefix + text.slice(0, 60) + (text.length > 60 ? '…' : '');
+        renderLatex(ui.src, prefix + text.slice(0, 60) + (text.length > 60 ? '…' : ''));
         if (r.provider?.fallback) showToast(t('toastFallbackUsed'));
         else if ((r.cached ?? 0) > 0) showToast(t('toastCacheHit'));
       } else {
@@ -2095,7 +2125,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
     ui.panel.classList.add('ai');
     ui.btnFav.classList.remove('faved');
     setBadge('✨ ' + (item.name || item.id), 'ai');
-    ui.src.textContent = item.prompt;
+    renderLatex(ui.src, item.prompt);
     renderAIBar();
 
     const text = ui.input.value.trim();
@@ -2254,7 +2284,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
       }
       ui!.input.value = text;
       userEdited = false;
-      ui!.src.textContent = t('toastOcrPrefix') + text.slice(0, 60) + (text.length > 60 ? '…' : '');
+      renderLatex(ui!.src, t('toastOcrPrefix') + text.slice(0, 60) + (text.length > 60 ? '…' : ''));
       translating = false;
       ui!.btnGo.disabled = false;
       ui!.btnGo.textContent = t('panelBtnGo');
