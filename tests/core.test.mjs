@@ -1371,6 +1371,7 @@ function createChromeMock() {
   const chromeMock = {
     runtime: {
       lastError: undefined,
+      getURL: (path) => 'chrome-extension://transbox-test/' + path,
       onMessage: {
         addListener(fn) {
           messageListener = fn;
@@ -1703,6 +1704,113 @@ describe('background.ts integration', () => {
     assert.equal(busted.cached, 0);
     assert.equal(llmFetchCount, 2);
     assert.deepEqual(seenModels, ['gpt-4o-mini', 'gpt-4o']);
+  });
+
+  it('exports and restores all data, including unsaved cache and vocabulary metadata', async () => {
+    const { chromeMock, sendRuntimeMessage, store } = chromeEnv;
+    const popup = { url: chromeMock.runtime.getURL('popup/popup.html') };
+    const settings = {
+      provider: 'llm',
+      to: 'zh-CN',
+      autoFallback: false,
+      hotkey: { ctrl: false, alt: true, shift: false, key: '', codes: ['KeyQ'] },
+      llm: { baseURL: 'https://llm.test/v1', apiKey: 'fixture-key', model: 'test', api: 'responses' },
+      customLLMs: [{ id: 'llm:custom', name: 'Custom', apiKey: 'fixture-custom-key' }],
+      aiPrompts: [{ id: 'custom', name: 'Explain', prompt: 'Explain {text}', hotkey: {} }],
+    };
+    const words = [{ id: 'saved-id', word: 'hello', translation: '你好', time: 100, context: 'hello there' }];
+    const oldCache = { entries: { 'llm|zh-CN|auto|expired': { t: 1, v: ['expired'] } } };
+    await chromeMock.storage.local.set({ settings, words, transboxCache: oldCache });
+    globalThis.fetch = async () => jsonResponse({ output_text: 'cached translation' });
+    const translated = await sendRuntimeMessage({ type: 'TRANSLATE_BATCH', texts: ['backup me'] });
+    assert.equal(translated.ok, true);
+
+    const result = await sendRuntimeMessage({ type: 'EXPORT_BACKUP' }, popup);
+    assert.equal(result.ok, true);
+    const backup = JSON.parse(JSON.stringify(result.backup));
+    assert.equal(backup.format, 'transbox-backup');
+    assert.equal(backup.version, 1);
+    assert.deepEqual(backup.data.settings, settings);
+    assert.deepEqual(backup.data.words, words);
+    assert.deepEqual(Object.values(backup.data.transboxCache.entries).map(({ v }) => v),
+      [['cached translation']]);
+
+    await sendRuntimeMessage({ type: 'CLEAR_WORDS' });
+    await chromeMock.storage.local.set({ settings: { provider: 'bing', uiLang: 'en' } });
+    await sendRuntimeMessage({ type: 'CLEAR_CACHE' });
+    assert.equal((await sendRuntimeMessage({ type: 'RESTORE_BACKUP', backup }, popup)).ok, true);
+    assert.deepEqual(store.get('words'), words);
+    assert.equal(store.get('settings').llm.apiKey, 'fixture-key');
+    assert.equal(store.get('settings').customLLMs[0].apiKey, 'fixture-custom-key');
+    assert.deepEqual(store.get('settings').hotkey.codes, ['KeyQ']);
+    assert.equal(store.get('settings').uiLang, 'auto');
+    assert.deepEqual(store.get('transboxCache'), backup.data.transboxCache);
+    globalThis.fetch = async () => assert.fail('restored cache should not call a provider');
+    const hit = await sendRuntimeMessage({ type: 'TRANSLATE_BATCH', texts: ['backup me'] });
+    assert.equal(hit.cached, 1);
+    assert.deepEqual(hit.results, ['cached translation']);
+
+    const empty = { ...backup, data: { settings: {}, words: [], transboxCache: { entries: {} } } };
+    assert.equal((await sendRuntimeMessage({ type: 'RESTORE_BACKUP', backup: empty }, popup)).ok, true);
+    assert.deepEqual(store.get('words'), []);
+    assert.deepEqual(store.get('transboxCache'), { entries: {} });
+  });
+
+  it('restores settings and vocabulary without the cache when the backup exceeds local storage quota', async (test) => {
+    const { chromeMock, sendRuntimeMessage, store } = chromeEnv;
+    const popup = { url: chromeMock.runtime.getURL('popup/popup.html') };
+    const local = chromeMock.storage.local;
+    const originalSet = local.set;
+    const quota = 10 * 1024 * 1024;
+    test.mock.method(local, 'set', async (items) => {
+      const next = new Map([...store, ...Object.entries(items)]);
+      const bytes = [...next].reduce((sum, [k, v]) =>
+        sum + Buffer.byteLength(k) + Buffer.byteLength(JSON.stringify(v)), 0);
+      if (bytes > quota) throw new Error('Resource::kQuotaBytes quota exceeded');
+      await originalSet(items);
+    });
+
+    const settings = { provider: 'llm', autoFallback: false, llm: { apiKey: 'fixture-key' } };
+    const words = [{ id: 'saved', word: 'hello', translation: '你好', time: 100 }];
+    await local.set({ settings, words });
+    globalThis.fetch = async () => jsonResponse({
+      choices: [{ message: { content: 'x'.repeat(quota) } }],
+    });
+    assert.equal((await sendRuntimeMessage({ type: 'TRANSLATE_BATCH', texts: ['large'] })).ok, true);
+    const { ok, backup } = await sendRuntimeMessage({ type: 'EXPORT_BACKUP' }, popup);
+    assert.equal(ok, true);
+    assert.ok(Buffer.byteLength(JSON.stringify(backup)) > quota);
+
+    await sendRuntimeMessage({ type: 'CLEAR_CACHE' });
+    await sendRuntimeMessage({ type: 'CLEAR_WORDS' });
+    assert.deepEqual(await sendRuntimeMessage({ type: 'RESTORE_BACKUP', backup }, popup),
+      { ok: true, cacheRestored: false });
+    assert.equal(store.get('settings').llm.apiKey, 'fixture-key');
+    assert.deepEqual(store.get('words'), words);
+    assert.deepEqual(store.get('transboxCache').entries, {});
+    const after = await sendRuntimeMessage({ type: 'EXPORT_BACKUP' }, popup);
+    assert.equal(Object.keys(after.backup.data.transboxCache.entries).length, 0);
+  });
+
+  it('rejects invalid versions, malformed backups and non-popup requests without writing', async () => {
+    const { chromeMock, sendRuntimeMessage, store } = chromeEnv;
+    const popup = { url: chromeMock.runtime.getURL('popup/popup.html') };
+    const outside = { url: 'https://example.test/', tab: { id: 1 } };
+    const data = { settings: { provider: 'bing' }, words: [], transboxCache: { entries: {} } };
+    const backup = { format: 'transbox-backup', version: 1, data };
+    await chromeMock.storage.local.set({ settings: { provider: 'mock' } });
+    assert.equal((await sendRuntimeMessage({ type: 'EXPORT_BACKUP' }, outside)).ok, false);
+    assert.equal((await sendRuntimeMessage({ type: 'RESTORE_BACKUP', backup }, outside)).ok, false);
+    for (const invalid of [
+      { ...backup, version: 2 },
+      { ...backup, data: { ...data, settings: { llm: { apiKey: 123 } } } },
+      { ...backup, data: { ...data, words: [{ id: 'missing-fields' }] } },
+      { ...backup, data: { ...data, transboxCache: { entries: { 'a|b': { v: [1], t: 0 } } } } },
+    ]) {
+      const result = await sendRuntimeMessage({ type: 'RESTORE_BACKUP', backup: invalid }, popup);
+      assert.equal(result.ok, false);
+    }
+    assert.deepEqual([...store.entries()], [['settings', { provider: 'mock' }]]);
   });
 
   it('ADD_WORD / IMPORT_WORDS serialize concurrent adds, support 划译助手 format, and evict oldest at 5000 cap', async () => {

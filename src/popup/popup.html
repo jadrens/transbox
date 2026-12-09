@@ -157,7 +157,23 @@
       <button id="btn-clear-cache" class="mini" data-i18n="btnClearCache" data-i18n-title="btnClearCacheTitle">清理缓存</button>
       <button id="btn-hotkey-test" class="mini" data-i18n="btnHotkeyDiag" data-i18n-title="btnHotkeyDiagTitle">热键诊断</button>
     </div>
+
+    <div class="group-title" data-i18n="backupTitle">数据备份</div>
+    <p class="muted note" data-i18n="backupNote">备份包含设置、生词本和翻译缓存（含原文及译文）。API 密钥等服务凭据以明文保存，请妥善保管，只导入可信的备份。</p>
+    <div class="actions">
+      <button id="btn-backup-export" class="mini" data-i18n="backupExport">导出全部数据</button>
+      <button id="btn-backup-import" class="mini" data-i18n="backupImport">导入全部数据</button>
+    </div>
+    <input type="file" id="file-backup" accept=".json,application/json" hidden />
   </section>
+
+  <dialog id="backup-confirm" aria-labelledby="backup-confirm-text">
+    <p id="backup-confirm-text" data-i18n="backupConfirm">确定用此备份覆盖当前设置、生词本和翻译缓存吗？此操作无法撤销。</p>
+    <form class="actions" method="dialog">
+      <button class="mini" value="cancel" autofocus data-i18n="backupCancel">取消</button>
+      <button class="mini danger" value="restore" data-i18n="backupReplace">覆盖并导入</button>
+    </form>
+  </dialog>
 
   <footer id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite">
     <span id="toast-text" class="hint"></span>

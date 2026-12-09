@@ -13,6 +13,8 @@ import {
   DEFAULT_AI_PROMPTS,
   isLocalLLMUrl,
 } from '../types';
+import { isBackup, MAX_BACKUP_BYTES } from '../backup';
+import type { Backup } from '../backup';
 import { applyDomI18n, getUILang, presetLabel, providerLabel, setUILang, t } from '../i18n';
 import { renderLatex } from '../latex';
 import type {
@@ -213,9 +215,9 @@ renderPresetBar();
 
 void init();
 
-async function init(): Promise<void> {
+async function init(): Promise<boolean> {
   const r = await send<SettingsResponse>({ type: 'GET_SETTINGS' });
-  if (!r?.ok || !r.settings) return;
+  if (!r?.ok || !r.settings) return false;
   const s: Settings = r.settings;
   const allMetas = r.providers ?? [];
 
@@ -313,6 +315,7 @@ async function init(): Promise<void> {
 
   void renderWords();
   void renderShortcuts();
+  return true;
 }
 
 // ---------------- 统一服务列表（勾选即并发显示） ----------------
@@ -1939,17 +1942,20 @@ $('#btn-clear').addEventListener('click', async () => {
 
 // ---------------- 导出 / 导入 ----------------
 
-$('#btn-export').addEventListener('click', async () => {
-  const words = await getWords();
-  const blob = new Blob([JSON.stringify(words, null, 2)], { type: 'application/json' });
+function downloadJson(data: unknown, prefix: string): void {
+  const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = 'transbox-words-' + new Date().toISOString().slice(0, 10) + '.json';
+  a.download = prefix + '-' + new Date().toISOString().slice(0, 10) + '.json';
   document.body.appendChild(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+$('#btn-export').addEventListener('click', async () => {
+  downloadJson(await getWords(), 'transbox-words');
 });
 
 $('#btn-import').addEventListener('click', () => $<HTMLInputElement>('#file-import').click());
@@ -1995,5 +2001,81 @@ $('#file-import').addEventListener('change', async () => {
     }
   } catch (e) {
     hint(t('importFailed', { err: (e as Error).message || t('importReadErr') }), false);
+  }
+});
+
+const backupExport = $<HTMLButtonElement>('#btn-backup-export');
+const backupImport = $<HTMLButtonElement>('#btn-backup-import');
+const backupFile = $<HTMLInputElement>('#file-backup');
+const backupConfirm = $<HTMLDialogElement>('#backup-confirm');
+
+function setBackupBusy(busy: boolean): void {
+  backupExport.disabled = busy;
+  backupImport.disabled = busy;
+}
+
+backupExport.addEventListener('click', async () => {
+  setBackupBusy(true);
+  try {
+    await flushSave(false);
+    const r = await send<SimpleResponse & { backup?: Backup }>({ type: 'EXPORT_BACKUP' });
+    if (!r?.ok || !isBackup(r.backup)) throw new Error();
+    downloadJson(r.backup, 'transbox-backup');
+    hint(t('backupExported'), true);
+  } catch {
+    hint(t('backupExportFailed'), false);
+  } finally {
+    setBackupBusy(false);
+  }
+});
+
+backupImport.addEventListener('click', () => backupFile.click());
+backupFile.addEventListener('change', async () => {
+  const file = backupFile.files?.[0];
+  backupFile.value = '';
+  if (!file) return;
+  setBackupBusy(true);
+  try {
+    let backup: unknown;
+    if (file.size <= MAX_BACKUP_BYTES) {
+      try {
+        backup = JSON.parse(await file.text());
+      } catch {
+        // The invalid-backup message also covers unreadable files.
+      }
+    }
+    if (!isBackup(backup)) {
+      hint(t('backupInvalid'), false);
+      return;
+    }
+    const confirmed = await new Promise<boolean>((resolve) => {
+      backupConfirm.returnValue = '';
+      backupConfirm.showModal();
+      backupConfirm.addEventListener('close', () =>
+        resolve(backupConfirm.returnValue === 'restore'), { once: true });
+    });
+    if (!confirmed) return;
+
+    const settingsPage = $('#tab-settings');
+    settingsPage.inert = true;
+    try {
+      await flushSave(false);
+      const r = await send<SimpleResponse & { cacheRestored?: boolean }>({ type: 'RESTORE_BACKUP', backup });
+      if (!r?.ok) {
+        hint(t('backupRestoreFailed'), false);
+        return;
+      }
+      initialized = false;
+      const refreshed = await init().catch(() => false);
+      if (r.cacheRestored === false) {
+        const message = t('backupCacheSkipped');
+        hint(refreshed ? message : message + ' ' + t('backupRefreshFailed'), true);
+      } else if (refreshed) hint(t('backupRestored'), true);
+      else hint(t('backupRefreshFailed'), false);
+    } finally {
+      settingsPage.inert = false;
+    }
+  } finally {
+    setBackupBusy(false);
   }
 });
