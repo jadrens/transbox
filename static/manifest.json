@@ -1,0 +1,40 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extName__",
+  "version": "0.9.0",
+  "description": "__MSG_extDesc__",
+  "default_locale": "zh_CN",
+  "minimum_chrome_version": "110",
+  "permissions": ["storage", "activeTab", "scripting", "tts", "contextMenus", "clipboardWrite"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content/page-translate.js", "content/screenshot-ocr.js", "content/content.js"],
+      "run_at": "document_idle",
+      "all_frames": true,
+      "match_about_blank": true
+    }
+  ],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "__MSG_actionTitle__"
+  },
+  "commands": {
+    "open-translate-box": {
+      "suggested_key": { "default": "Alt+T" },
+      "description": "__MSG_cmdOpenBox__"
+    },
+    "toggle-page-translate": {
+      "suggested_key": { "default": "Alt+F" },
+      "description": "__MSG_cmdPageTranslate__"
+    },
+    "screenshot-ocr": {
+      "suggested_key": { "default": "Alt+S" },
+      "description": "__MSG_cmdScreenshotOcr__"
+    }
+  }
+}

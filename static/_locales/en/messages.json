@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "TransBox"
+  },
+  "extDesc": {
+    "message": "Selection translation, floating box, screenshot OCR, TTS pronunciation, vocabulary book, full-page bilingual translation, and concurrent multi-provider comparison (Google / Bing / MyMemory / DeepL / Youdao / Baidu / Tencent / multiple LLMs)."
+  },
+  "actionTitle": {
+    "message": "TransBox"
+  },
+  "cmdOpenBox": {
+    "message": "Toggle floating translation box (auto-fills selection)"
+  },
+  "cmdPageTranslate": {
+    "message": "Toggle full-page translation"
+  },
+  "cmdScreenshotOcr": {
+    "message": "Screenshot crop OCR and translate"
+  }
+}

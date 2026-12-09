@@ -1,0 +1,20 @@
+{
+  "extName": {
+    "message": "TransBox 译盒"
+  },
+  "extDesc": {
+    "message": "划词翻译、悬浮翻译框、截图 OCR 识别、朗读、生词收藏、整页双语翻译。支持 Google / Bing / MyMemory / DeepL / 有道 / 百度 / 腾讯 / 多 LLM 列表并发对照。"
+  },
+  "actionTitle": {
+    "message": "TransBox 译盒"
+  },
+  "cmdOpenBox": {
+    "message": "弹出翻译框（有选区时自动带入选中文本）"
+  },
+  "cmdPageTranslate": {
+    "message": "整页翻译 开/还原"
+  },
+  "cmdScreenshotOcr": {
+    "message": "截图框选 OCR 识别并翻译"
+  }
+}

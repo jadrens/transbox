@@ -1,0 +1,19 @@
+{
+  "name": "transbox",
+  "private": true,
+  "version": "0.9.0",
+  "type": "module",
+  "description": "快捷键弹出翻译框、划词翻译、截图 OCR、生词收藏、整页双语翻译（TypeScript + esbuild）",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:prod": "NODE_ENV=production node build.mjs",
+    "watch": "node build.mjs --watch",
+    "typecheck": "tsc --noEmit",
+    "zip": "NODE_ENV=production node build.mjs && node scripts/zip.mjs"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.1.24",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.6.0"
+  }
+}

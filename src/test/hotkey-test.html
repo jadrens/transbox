@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <link rel="stylesheet" href="popup.css" />
+  <title data-i18n="diagTitle">TransBox 热键诊断</title>
+</head>
+<body data-theme="auto" style="width: auto; max-width: 640px;">
+  <header class="head">
+    <span class="logo" data-i18n="diagHeader">热键诊断</span>
+  </header>
+  <section class="page active" style="display: block;">
+    <p class="note" style="font-size: 13px;" data-i18n="diagDesc"></p>
+    <div class="toolbar">
+      <span id="hk-status" class="muted" data-i18n="diagWaiting">等待按键…</span>
+      <span class="spacer"></span>
+      <button id="btn-clear" class="mini" data-i18n="diagBtnClear">清空记录</button>
+    </div>
+    <div id="event-log" class="word-list" style="font-family: monospace; font-size: 12px;"></div>
+  </section>
+  <script src="hotkey-test.js"></script>
+</body>
+</html>
