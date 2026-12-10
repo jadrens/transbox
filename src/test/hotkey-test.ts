@@ -113,6 +113,7 @@ document.addEventListener(
 document.addEventListener(
   'keyup',
   (e) => {
+    const wasArmed = tracker.isArmed;
     const triggered = tracker.handleKeyUp(e);
     if (triggered || shouldPreventAltDefault([currentConfig], e)) e.preventDefault();
     row(
@@ -123,6 +124,9 @@ document.addEventListener(
     if (triggered) {
       statusEl.textContent = t('diagStatusTriggered');
       statusEl.style.color = '#2da44e';
+    } else if (wasArmed && !tracker.isArmed) {
+      statusEl.textContent = t('diagStatusAborted');
+      statusEl.style.color = '';
     }
   },
   true
@@ -136,6 +140,17 @@ window.addEventListener('blur', () => {
     statusEl.textContent = t('diagStatusBlur');
   }
 });
+
+for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel']) {
+  document.addEventListener(type, () => {
+    const wasArmed = tracker.isArmed;
+    tracker.cancelAltTap();
+    if (wasArmed && !tracker.isArmed) {
+      statusEl.textContent = t('diagStatusAborted');
+      statusEl.style.color = '';
+    }
+  }, { capture: true, passive: true });
+}
 
 $('#btn-clear').addEventListener('click', () => {
   log.textContent = '';

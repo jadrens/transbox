@@ -119,6 +119,8 @@ function keyEvent(type, code, mods = {}) {
     shiftKey: !!mods.shift,
     metaKey: !!mods.meta,
     repeat: !!mods.repeat,
+    timeStamp: mods.time ?? 0,
+    getModifierState: (key) => key === 'AltGraph' && !!mods.altGraph,
   };
 }
 
@@ -369,6 +371,47 @@ describe('types.ts & hotkey.ts', () => {
     assert.equal(tracker.handleKeyUp(keyEvent('keyup', 'KeyA', { alt: true })), false);
     assert.equal(tracker.handleKeyUp(keyEvent('keyup', 'AltLeft', { alt: false })), false);
     assert.equal(triggers, 1);
+  });
+
+  it('bare Alt only fires for a short uninterrupted tap of the same key', () => {
+    let triggers = 0;
+    const tracker = new HotkeyTracker({ onTrigger: () => { triggers++; } });
+    tracker.setConfig({ ctrl: false, alt: true, shift: false, key: '' });
+    const down = (code = 'AltLeft', mods = {}) =>
+      tracker.handleKeyDown(keyEvent('keydown', code, { alt: true, time: 100, ...mods }));
+    const up = (code = 'AltLeft', mods = {}) =>
+      tracker.handleKeyUp(keyEvent('keyup', code, { time: 200, ...mods }));
+
+    assert.equal(down(), true);
+    assert.equal(up('AltLeft', { time: 500 }), true);
+    assert.equal(down('AltRight'), true);
+    assert.equal(up('AltRight', { time: 501 }), false);
+
+    for (const interrupt of [
+      () => down('ShiftLeft', { shift: true }),
+      () => down('ControlLeft', { ctrl: true }),
+      () => down('MetaLeft', { meta: true }),
+      () => down('AltRight'),
+      () => down('AltLeft', { repeat: true }),
+      () => up('ShiftLeft', { alt: true }),
+      () => up('AltRight', { alt: true }),
+      () => tracker.cancelAltTap(),
+      () => tracker.reset(),
+    ]) {
+      assert.equal(down(), true);
+      interrupt();
+      assert.equal(up(), false);
+    }
+    assert.equal(down('AltRight', { altGraph: true }), false);
+    assert.equal(up('AltRight'), false);
+    down('KeyA', { alt: false });
+    assert.equal(down(), false);
+    up('KeyA', { alt: true });
+    assert.equal(up(), false);
+    assert.equal(triggers, 1);
+    assert.equal(down(), true);
+    assert.equal(up(), true);
+    assert.equal(triggers, 2);
   });
 
   it('handles e.repeat: returns false when disarmed, true (consumes) when armed', () => {
@@ -1362,6 +1405,7 @@ function createChromeMock() {
   const store = new Map();
   let messageListener = null;
   let connectListener = null;
+  let commandListener = null;
   const tabMessages = [];
   const runtimeBroadcasts = [];
   const ttsEvents = [];
@@ -1421,7 +1465,11 @@ function createChromeMock() {
       },
     },
     commands: {
-      onCommand: { addListener() {} },
+      onCommand: {
+        addListener(fn) {
+          commandListener = fn;
+        },
+      },
     },
     contextMenus: {
       removeAll(cb) {
@@ -1510,7 +1558,10 @@ function createChromeMock() {
     };
   }
 
-  return { chromeMock, store, sendRuntimeMessage, openStreamPort, tabMessages, runtimeBroadcasts, ttsEvents };
+  return {
+    chromeMock, store, sendRuntimeMessage, openStreamPort, tabMessages, runtimeBroadcasts, ttsEvents,
+    fireCommand: (command) => commandListener(command),
+  };
 }
 
 describe('background.ts integration', () => {
@@ -1540,6 +1591,23 @@ describe('background.ts integration', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  it('requests a translation-box toggle from the Chrome shortcut, not from the popup open action', { timeout: 2000 }, async (test) => {
+    const { chromeMock, fireCommand, sendRuntimeMessage } = chromeEnv;
+    test.mock.method(chromeMock.tabs, 'query', async () => [{ id: 7, url: 'https://example.test/' }]);
+    let notifySent;
+    const sent = new Promise((resolve) => {
+      notifySent = resolve;
+    });
+    const send = test.mock.method(chromeMock.tabs, 'sendMessage', async (tabId, payload) => {
+      notifySent({ tabId, payload });
+    });
+    fireCommand('open-translate-box');
+    assert.deepEqual(await sent, { tabId: 7, payload: { type: 'DO_OPEN_BOX', toggle: true } });
+
+    assert.equal((await sendRuntimeMessage({ type: 'OPEN_BOX_ACTIVE' })).ok, true);
+    assert.deepEqual(send.mock.calls[1].arguments, [7, { type: 'DO_OPEN_BOX' }]);
   });
 
   it('GET_SETTINGS returns expected defaults and providers list', async () => {

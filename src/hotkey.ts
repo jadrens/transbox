@@ -7,7 +7,7 @@
 //
 //   录制式：不预设 Ctrl/Alt/Shift + 单键，任意 e.code 都能录，
 //   支持 Win/Cmd、空格、方向键、标点、小键盘、多键和弦（如 Ctrl+K+J），
-//   也支持「仅修饰键」（按住 Alt 松开即触发）。
+//   也支持「仅修饰键」（例如短按 Alt）。
 // ============================================================
 
 import type { HotkeyConfig } from './types';
@@ -21,6 +21,8 @@ import {
   isModifierCode,
   isModifierOnlyHotkey,
 } from './types';
+
+const ALT_TAP_MAX_MS = 400;
 
 /** 判断某个 keydown 是否与配置「开始匹配」（供诊断页高亮，无状态） */
 export function matchHotkeyKeyDown(config: HotkeyConfig | null | undefined, e: KeyboardEvent): boolean {
@@ -55,6 +57,7 @@ export interface TrackerOptions {
 export class HotkeyTracker {
   private config: HotkeyConfig | null = null;
   private armed = false;
+  private altTap: { code: string; time: number } | null = null;
   /** 当前按住的非修饰键 e.code */
   private held = new Set<string>();
 
@@ -71,11 +74,32 @@ export class HotkeyTracker {
 
   reset(): void {
     this.armed = false;
+    this.altTap = null;
     this.held.clear();
+  }
+
+  cancelAltTap(): void {
+    this.altTap = null;
+  }
+
+  private get isAltTapConfig(): boolean {
+    const cfg = this.config;
+    return !!cfg?.alt && !cfg.ctrl && !cfg.shift && !cfg.meta && isModifierOnlyHotkey(cfg);
   }
 
   /** 返回 true = 该事件被消费（应 preventDefault + stopPropagation） */
   handleKeyDown(e: KeyboardEvent): boolean {
+    if (this.isAltTapConfig) {
+      if (!isModifierCode(e.code)) this.held.add(e.code);
+      if (this.altTap || e.repeat || this.held.size || e.getModifierState?.('AltGraph') ||
+        !matchHotkeyKeyDown(this.config, e) || this.opts.shouldSkip?.(e)) {
+        this.cancelAltTap();
+        return false;
+      }
+      this.altTap = { code: e.code, time: e.timeStamp };
+      return true;
+    }
+
     // 已武装且持续按住时，重复 keydown 仍需消费以便内容脚本 preventDefault() 拦截连击输入
     if (e.repeat) return this.armed;
     const cfg = this.config;
@@ -113,6 +137,17 @@ export class HotkeyTracker {
   handleKeyUp(e: KeyboardEvent): boolean {
     if (!isModifierCode(e.code)) this.held.delete(e.code);
     const isMeta = e.code === 'MetaLeft' || e.code === 'MetaRight';
+    if (this.isAltTapConfig) {
+      if (isMeta) this.held.clear();
+      const tap = this.altTap;
+      this.cancelAltTap();
+      if (!tap || tap.code !== e.code || e.repeat || e.altKey || e.ctrlKey || e.shiftKey ||
+        e.metaKey || e.getModifierState?.('AltGraph') || e.timeStamp - tap.time > ALT_TAP_MAX_MS) {
+        return false;
+      }
+      this.opts.onTrigger();
+      return true;
+    }
     if (!this.armed || !this.config) {
       // macOS 按住 Meta(Cmd) 期间常吞掉普通键的 keyup，松开 Meta 时清空残留避免鬼键
       if (isMeta) this.held.clear();
@@ -136,7 +171,7 @@ export class HotkeyTracker {
   }
 
   get isArmed(): boolean {
-    return this.armed;
+    return this.armed || this.altTap !== null;
   }
 }
 
