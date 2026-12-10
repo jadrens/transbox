@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
 const buildDir = mkdtempSync(join(tmpdir(), 'transbox-test-'));
@@ -16,6 +17,7 @@ await esbuild.build({
     i18n: join(rootDir, 'src/i18n.ts'),
     hotkey: join(rootDir, 'src/hotkey.ts'),
     'box-shortcut': join(rootDir, 'src/content/box-shortcut.ts'),
+    content: join(rootDir, 'src/content/content.ts'),
     latex: join(rootDir, 'src/latex.ts'),
     'translate-provider': join(rootDir, 'src/provider/translate-provider.ts'),
     background: join(rootDir, 'src/background.ts'),
@@ -54,6 +56,98 @@ describe('translation box shortcut', () => {
   it('closes an open translation box when the selection is unchanged or absent', () => {
     assert.equal(getOpenBoxShortcutAction(false, 'old text', 'old text'), 'close');
     assert.equal(getOpenBoxShortcutAction(false, undefined, 'old text'), 'close');
+  });
+
+  it('clears an AI answer on an empty-input switch and ignores an answer that arrives afterward', async () => {
+    const noop = () => {};
+    const elements = new Map();
+    const node = () => {
+      const classes = new Set();
+      const listeners = new Map();
+      let text = '';
+      return {
+        ownerDocument: document, style: {}, options: [], value: '',
+        classList: {
+          add: (name) => classes.add(name), remove: (name) => classes.delete(name),
+          contains: (name) => classes.has(name),
+          toggle: (name, flag) => flag ? classes.add(name) : classes.delete(name),
+        },
+        get textContent() { return text; },
+        set textContent(value) { text = value; },
+        appendChild(child) { text += child.textContent; },
+        replaceChildren(child) { text = child.textContent; },
+        addEventListener: (name, listener) => listeners.set(name, listener),
+        emit: (name, event) => listeners.get(name)?.(event),
+        querySelector(selector) {
+          if (!elements.has(selector)) elements.set(selector, node());
+          return elements.get(selector);
+        },
+        querySelectorAll: () => [],
+        attachShadow: node,
+        setAttribute: noop,
+        focus: noop,
+        getBoundingClientRect: () => ({ width: 380, height: 120 }),
+      };
+    };
+    const document = {
+      createElement: node, createDocumentFragment: node,
+      createTextNode: (textContent) => ({ textContent }),
+      documentElement: { appendChild: noop }, addEventListener: noop, compatMode: 'CSS1Compat',
+    };
+    const window = Object.assign(node(), {
+      innerWidth: 1000, innerHeight: 800, getSelection: () => null,
+      matchMedia: () => ({ addEventListener: noop }),
+    });
+    window.top = window;
+    const copied = [];
+    let now = 1000;
+    let receive;
+    let finishAnswer;
+    const chrome = {
+      storage: { onChanged: { addListener: noop } },
+      runtime: {
+        onMessage: { addListener: (listener) => { receive = listener; } },
+        sendMessage(msg, reply) {
+          if (msg.type === 'ASK_AI') finishAnswer = reply;
+          else reply({ ok: true, settings: { llmStream: false, uiLang: 'en', aiPrompts: [{ id: 'test', prompt: 'Explain' }] } });
+        },
+      },
+    };
+    runInNewContext(readFileSync(join(buildDir, 'content.mjs'), 'utf8'), {
+      window, document, chrome, navigator: { clipboard: { writeText: (text) => copied.push(text) } },
+      HTMLTextAreaElement: class {}, HTMLInputElement: class {}, setTimeout: noop,
+      Date: class extends Date { static now() { return now; } },
+    });
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const ask = async () => {
+      now += 1000;
+      finishAnswer = undefined;
+      window.emit('message', { data: { __transboxHotkey: true, aiPromptId: 'test', selectionText: 'question' } });
+      await flush();
+      assert.equal(typeof finishAnswer, 'function');
+    };
+    const switchWithEmptyInput = () => {
+      elements.get('.input').value = '';
+      receive({ type: 'DO_OPEN_BOX', toggle: true }, {}, noop);
+    };
+    await flush();
+    await ask();
+    finishAnswer({ ok: true, answer: 'AI answer' });
+    await flush();
+    assert.equal(elements.get('.result').textContent, 'AI answer');
+    await elements.get('.copy').emit('click');
+    assert.deepEqual(copied, ['AI answer']);
+
+    switchWithEmptyInput();
+    assert.equal(elements.get('.result').textContent, '');
+    await elements.get('.copy').emit('click');
+    assert.deepEqual(copied, ['AI answer']);
+
+    await ask();
+    switchWithEmptyInput();
+    finishAnswer({ ok: true, answer: 'Late AI answer' });
+    await flush();
+    assert.equal(elements.get('.result').textContent, '');
   });
 });
 

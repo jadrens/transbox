@@ -2303,12 +2303,15 @@ import { getOpenBoxShortcutAction } from './box-shortcut';
 
   function switchToTranslation(): void {
     if (!ui) return;
+    if (!ui.input.value.trim()) {
+      showPanel(lastPlace.x, lastPlace.y);
+      return;
+    }
     activeAIPrompt = null;
     ui.panel.classList.remove('ai');
     syncActionButtons();
     renderAIBar();
-    if (ui.input.value.trim()) void runTranslate();
-    else syncBadgeFromSettings();
+    void runTranslate();
   }
 
   function openFromSelection(text: string, shortcut: boolean): void {
