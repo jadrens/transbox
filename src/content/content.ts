@@ -32,6 +32,7 @@ import type {
   StreamServerEvent,
 } from '../types';
 import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../hotkey';
+import { getOpenBoxShortcutAction } from './box-shortcut';
 
 (() => {
   if (window.__transboxContentLoaded) return;
@@ -215,14 +216,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
       backBtn.className = 'ai-chip back';
       backBtn.textContent = '⇄ ' + t('panelAiSwitchTranslate');
       backBtn.title = t('panelAiSwitchTranslateTitle');
-      backBtn.addEventListener('click', () => {
-        activeAIPrompt = null;
-        ui!.panel.classList.remove('ai');
-        syncActionButtons();
-        renderAIBar();
-        if (ui!.input.value.trim()) void runTranslate();
-        else syncBadgeFromSettings();
-      });
+      backBtn.addEventListener('click', switchToTranslation);
       ui.aiBar.appendChild(backBtn);
     }
 
@@ -381,29 +375,27 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
   // 统一的「打开翻译框」入口与去重
   // ============================================================
 
-  let lastBoxActionAt = 0;
+  let lastAIActionAt = 0;
+  let lastBoxShortcut: { source: 'browser' | 'custom'; time: number } | undefined;
   /** iframe 转发过来的热键 id，短时间去重，防止多框架重复转发 */
   const seenHotkeyIds = new Set<string>();
 
-  /** 顶层真正执行开/关，带时间去重并等待初始设置加载完成 */
-  function topOpenBox(selectionText?: string): void {
-    const now = Date.now();
-    if (now - lastBoxActionAt < 250) return;
-    lastBoxActionAt = now;
+  function topOpenBox(selectionText?: string, shortcut?: 'browser' | 'custom'): void {
+    if (shortcut) {
+      const now = Date.now();
+      if (lastBoxShortcut && shortcut !== lastBoxShortcut.source && now - lastBoxShortcut.time < 250) return;
+      lastBoxShortcut = { source: shortcut, time: now };
+    }
     runWhenSettingsReady(() => {
-      if (selectionText && selectionText.trim()) {
-        openWithText(selectionText.trim());
-      } else {
-        openFromSelection();
-      }
+      openFromSelection(selectionText?.trim() || '', shortcut !== undefined);
     });
   }
 
   /** 顶层执行一键提问 AI，带时间去重并等待初始设置加载完成 */
   function topRunAIPrompt(promptId: string, selectionText?: string): void {
     const now = Date.now();
-    if (now - lastBoxActionAt < 250) return;
-    lastBoxActionAt = now;
+    if (now - lastAIActionAt < 250) return;
+    lastAIActionAt = now;
     runWhenSettingsReady(() => {
       const item = getEnabledAIPrompts().find((p) => p.id === promptId);
       if (!item) return;
@@ -425,7 +417,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
       );
       return;
     }
-    topOpenBox();
+    topOpenBox(undefined, 'custom');
   }
 
   /** 一键提问 AI 热键链路：支持 iframe 转发到顶层 */
@@ -458,7 +450,7 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
     const selText = typeof e.data.selectionText === 'string' ? e.data.selectionText : undefined;
     const aiPromptId = typeof e.data.aiPromptId === 'string' ? e.data.aiPromptId : '';
     if (aiPromptId) topRunAIPrompt(aiPromptId, selText);
-    else topOpenBox(selText);
+    else topOpenBox(selText, 'custom');
   });
 
   chrome.runtime.onMessage.addListener((msg: any, _sender, sendResponse) => {
@@ -466,7 +458,12 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
       case 'DO_OPEN_BOX':
         // 广播到所有框架，但只让顶层开面板；复位热键追踪器，避免长按 >250ms 后松开再次触发
         resetAllTrackers();
-        if (isTop) topOpenBox(typeof msg.selectionText === 'string' ? msg.selectionText : undefined);
+        if (isTop) {
+          topOpenBox(
+            typeof msg.selectionText === 'string' ? msg.selectionText : undefined,
+            msg.toggle === true ? 'browser' : undefined
+          );
+        }
         break;
       case 'DO_TOGGLE_PAGE':
         if (isTop) void togglePage();
@@ -2304,28 +2301,48 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
   // 唤起方式
   // ============================================================
 
-  /** 快捷键唤起：有新选区或从 AI 模式切回时直接翻译；避免按住 Alt 强制选中刚弹出就被立即关掉；否则切换开关 */
-  function openFromSelection(): void {
-    const info = getSelectionInfo();
-    if (isPanelVisible()) {
-      // 1) 当前在 AI 提问模式：按主翻译热键直接切回翻译，不关闭面板
-      if (activeAIPrompt && (info || ui?.input.value.trim())) {
-        if (info) openWithSelection(info);
-        else void runTranslate();
-        return;
-      }
-      // 2) 页面选了新内容：直接翻译新选区而不是关掉面板
-      if (info && info.text !== lastTranslatedSource) {
-        openWithSelection(info);
-        return;
-      }
-      // 3) 划词自动弹出刚刚打开（例如按住 Alt 强制选中松手瞬间）：不立即关掉
-      if (Date.now() - lastAutoPopupAt < 600) {
-        return;
-      }
-      return hidePanel();
+  function switchToTranslation(): void {
+    if (!ui) return;
+    if (!ui.input.value.trim()) {
+      showPanel(lastPlace.x, lastPlace.y);
+      return;
     }
-    if (info) {
+    activeAIPrompt = null;
+    ui.panel.classList.remove('ai');
+    syncActionButtons();
+    renderAIBar();
+    void runTranslate();
+  }
+
+  function openFromSelection(text: string, shortcut: boolean): void {
+    const info = text ? null : getSelectionInfo();
+    if (isPanelVisible()) {
+      if (shortcut) {
+        const action = getOpenBoxShortcutAction(!!activeAIPrompt, text || info?.text, lastTranslatedSource);
+        if (action === 'switch-to-translation') return switchToTranslation();
+        if (action === 'close') return hidePanel();
+      } else if (!text) {
+        // 1) 当前在 AI 提问模式：直接切回翻译，不关闭面板
+        if (activeAIPrompt && (info || ui?.input.value.trim())) {
+          if (info) openWithSelection(info);
+          else void runTranslate();
+          return;
+        }
+        // 2) 页面选了新内容：直接翻译新选区而不是关掉面板
+        if (info && info.text !== lastTranslatedSource) {
+          openWithSelection(info);
+          return;
+        }
+        // 3) 划词自动弹出刚刚打开（例如按住 Alt 强制选中松手瞬间）：不立即关掉
+        if (Date.now() - lastAutoPopupAt < 600) {
+          return;
+        }
+        return hidePanel();
+      }
+    }
+    if (text) {
+      openWithText(text);
+    } else if (info) {
       openWithSelection(info);
     } else {
       showPanel(
@@ -2566,6 +2583,13 @@ import { HotkeyTracker, forceSelectActive, shouldPreventAltDefault } from '../ho
 
   // 焦点离开页面（如切窗口）时按键序列断裂，复位所有追踪器武装状态
   window.addEventListener('blur', () => resetAllTrackers());
+
+  for (const type of ['pointerdown', 'pointermove', 'pointerup', 'wheel']) {
+    document.addEventListener(type, () => {
+      tracker.cancelAltTap();
+      for (const entry of aiTrackers) entry.tracker.cancelAltTap();
+    }, { capture: true, passive: true });
+  }
 
   // -------------- 按住热键修饰键时无视 user-select 强制可选中 --------------
 

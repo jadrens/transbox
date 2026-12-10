@@ -312,7 +312,7 @@ const ZH_CN = {
   diagTagAborted: '  [已取消武装]',
   diagTagTriggered: '  [✓ 触发]',
   diagStatusArmed: '✓ 组合键已武装！松开按键即可完成触发',
-  diagStatusAborted: '已按下组合外按键，武装已取消（不会误触发）',
+  diagStatusAborted: '热键动作已取消（不会触发）',
   diagStatusChord: '已命中组合键成员，继续按下其余按键以武装…',
   diagStatusTriggered: '✓ 完整触发（已达到与页面内相同的触发条件）',
   diagStatusBlur: '窗口失焦，已复位武装状态',
@@ -413,8 +413,8 @@ const ZH_CN = {
   chkAutoCloseLeave: '鼠标离开悬浮框后自动关闭',
   autoCloseDelayTitle: '鼠标离开悬浮框后延迟关闭秒数（0.1 ~ 10 秒）',
   hkBtnAltOnly: '单按 Alt',
-  hkBtnAltOnlyTitle: '一键设为单按 Alt 松开即翻译（与 Alt+1 / Alt+2 兼容）',
-  hkAltOnlyDone: '已设为单按 Alt（选中文本按 Alt 松开即翻译）',
+  hkBtnAltOnlyTitle: '设置为单独短按 Alt（400 毫秒内松开）以打开或关闭翻译框',
+  hkAltOnlyDone: '已设为单独短按 Alt（400 毫秒内松开）',
   chkLlmStream: 'LLM 流式输出（翻译与一键提问逐字显示）',
 } as const;
 
@@ -725,7 +725,7 @@ const EN: Record<I18nKey, string> = {
   diagTagAborted: '  [Disarmed]',
   diagTagTriggered: '  [✓ Triggered]',
   diagStatusArmed: '✓ Hotkey armed! Release to trigger',
-  diagStatusAborted: 'Extra key pressed; disarmed to prevent false trigger',
+  diagStatusAborted: 'Hotkey gesture canceled; it will not trigger',
   diagStatusChord: 'Chord member matched; press remaining keys to arm…',
   diagStatusTriggered: '✓ Triggered (matches exact in-page condition)',
   diagStatusBlur: 'Window blurred; tracker reset',
@@ -826,8 +826,8 @@ const EN: Record<I18nKey, string> = {
   chkAutoCloseLeave: 'Auto-close box on mouse leave',
   autoCloseDelayTitle: 'Delay before closing after mouse leaves floating box (0.1 – 10s)',
   hkBtnAltOnly: 'Alt only',
-  hkBtnAltOnlyTitle: 'Set hotkey to single Alt tap (coexists with Alt+1 / Alt+2)',
-  hkAltOnlyDone: 'Hotkey set to Alt (hold & release)',
+  hkBtnAltOnlyTitle: 'Tap Alt alone (release within 400 ms) to open or close the translation box',
+  hkAltOnlyDone: 'Hotkey set to a single Alt tap (release within 400 ms)',
   chkLlmStream: 'LLM streaming output (token-by-token display)',
 };
 

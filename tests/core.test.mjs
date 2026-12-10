@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url));
 const buildDir = mkdtempSync(join(tmpdir(), 'transbox-test-'));
@@ -15,6 +16,8 @@ await esbuild.build({
     types: join(rootDir, 'src/types.ts'),
     i18n: join(rootDir, 'src/i18n.ts'),
     hotkey: join(rootDir, 'src/hotkey.ts'),
+    'box-shortcut': join(rootDir, 'src/content/box-shortcut.ts'),
+    content: join(rootDir, 'src/content/content.ts'),
     latex: join(rootDir, 'src/latex.ts'),
     'translate-provider': join(rootDir, 'src/provider/translate-provider.ts'),
     background: join(rootDir, 'src/background.ts'),
@@ -35,8 +38,118 @@ after(() => {
 const typesMod = await import(pathToFileURL(join(buildDir, 'types.mjs')).href);
 const i18nMod = await import(pathToFileURL(join(buildDir, 'i18n.mjs')).href);
 const hotkeyMod = await import(pathToFileURL(join(buildDir, 'hotkey.mjs')).href);
+const { getOpenBoxShortcutAction } = await import(pathToFileURL(join(buildDir, 'box-shortcut.mjs')).href);
 const { findFormulas, renderLatex } = await import(pathToFileURL(join(buildDir, 'latex.mjs')).href);
 const providerMod = await import(pathToFileURL(join(buildDir, 'translate-provider.mjs')).href);
+
+describe('translation box shortcut', () => {
+  it('switches from AI to translation without closing or replacing its input with a stale selection', () => {
+    assert.equal(getOpenBoxShortcutAction(true, undefined, ''), 'switch-to-translation');
+    assert.equal(getOpenBoxShortcutAction(true, 'old text', 'old text'), 'switch-to-translation');
+  });
+
+  it('translates a different selection in either mode instead of closing', () => {
+    assert.equal(getOpenBoxShortcutAction(false, 'new text', 'old text'), 'translate-selection');
+    assert.equal(getOpenBoxShortcutAction(true, 'new text', 'old text'), 'translate-selection');
+  });
+
+  it('closes an open translation box when the selection is unchanged or absent', () => {
+    assert.equal(getOpenBoxShortcutAction(false, 'old text', 'old text'), 'close');
+    assert.equal(getOpenBoxShortcutAction(false, undefined, 'old text'), 'close');
+  });
+
+  it('clears an AI answer on an empty-input switch and ignores an answer that arrives afterward', async () => {
+    const noop = () => {};
+    const elements = new Map();
+    const node = () => {
+      const classes = new Set();
+      const listeners = new Map();
+      let text = '';
+      return {
+        ownerDocument: document, style: {}, options: [], value: '',
+        classList: {
+          add: (name) => classes.add(name), remove: (name) => classes.delete(name),
+          contains: (name) => classes.has(name),
+          toggle: (name, flag) => flag ? classes.add(name) : classes.delete(name),
+        },
+        get textContent() { return text; },
+        set textContent(value) { text = value; },
+        appendChild(child) { text += child.textContent; },
+        replaceChildren(child) { text = child.textContent; },
+        addEventListener: (name, listener) => listeners.set(name, listener),
+        emit: (name, event) => listeners.get(name)?.(event),
+        querySelector(selector) {
+          if (!elements.has(selector)) elements.set(selector, node());
+          return elements.get(selector);
+        },
+        querySelectorAll: () => [],
+        attachShadow: node,
+        setAttribute: noop,
+        focus: noop,
+        getBoundingClientRect: () => ({ width: 380, height: 120 }),
+      };
+    };
+    const document = {
+      createElement: node, createDocumentFragment: node,
+      createTextNode: (textContent) => ({ textContent }),
+      documentElement: { appendChild: noop }, addEventListener: noop, compatMode: 'CSS1Compat',
+    };
+    const window = Object.assign(node(), {
+      innerWidth: 1000, innerHeight: 800, getSelection: () => null,
+      matchMedia: () => ({ addEventListener: noop }),
+    });
+    window.top = window;
+    const copied = [];
+    let now = 1000;
+    let receive;
+    let finishAnswer;
+    const chrome = {
+      storage: { onChanged: { addListener: noop } },
+      runtime: {
+        onMessage: { addListener: (listener) => { receive = listener; } },
+        sendMessage(msg, reply) {
+          if (msg.type === 'ASK_AI') finishAnswer = reply;
+          else reply({ ok: true, settings: { llmStream: false, uiLang: 'en', aiPrompts: [{ id: 'test', prompt: 'Explain' }] } });
+        },
+      },
+    };
+    runInNewContext(readFileSync(join(buildDir, 'content.mjs'), 'utf8'), {
+      window, document, chrome, navigator: { clipboard: { writeText: (text) => copied.push(text) } },
+      HTMLTextAreaElement: class {}, HTMLInputElement: class {}, setTimeout: noop,
+      Date: class extends Date { static now() { return now; } },
+    });
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const ask = async () => {
+      now += 1000;
+      finishAnswer = undefined;
+      window.emit('message', { data: { __transboxHotkey: true, aiPromptId: 'test', selectionText: 'question' } });
+      await flush();
+      assert.equal(typeof finishAnswer, 'function');
+    };
+    const switchWithEmptyInput = () => {
+      elements.get('.input').value = '';
+      receive({ type: 'DO_OPEN_BOX', toggle: true }, {}, noop);
+    };
+    await flush();
+    await ask();
+    finishAnswer({ ok: true, answer: 'AI answer' });
+    await flush();
+    assert.equal(elements.get('.result').textContent, 'AI answer');
+    await elements.get('.copy').emit('click');
+    assert.deepEqual(copied, ['AI answer']);
+
+    switchWithEmptyInput();
+    assert.equal(elements.get('.result').textContent, '');
+    await elements.get('.copy').emit('click');
+    assert.deepEqual(copied, ['AI answer']);
+
+    await ask();
+    switchWithEmptyInput();
+    finishAnswer({ ok: true, answer: 'Late AI answer' });
+    await flush();
+    assert.equal(elements.get('.result').textContent, '');
+  });
+});
 
 describe('LaTeX rendering', () => {
   it('recognizes inline and display LaTeX, including multiline equations', () => {
@@ -119,6 +232,8 @@ function keyEvent(type, code, mods = {}) {
     shiftKey: !!mods.shift,
     metaKey: !!mods.meta,
     repeat: !!mods.repeat,
+    timeStamp: mods.time ?? 0,
+    getModifierState: (key) => key === 'AltGraph' && !!mods.altGraph,
   };
 }
 
@@ -369,6 +484,47 @@ describe('types.ts & hotkey.ts', () => {
     assert.equal(tracker.handleKeyUp(keyEvent('keyup', 'KeyA', { alt: true })), false);
     assert.equal(tracker.handleKeyUp(keyEvent('keyup', 'AltLeft', { alt: false })), false);
     assert.equal(triggers, 1);
+  });
+
+  it('bare Alt only fires for a short uninterrupted tap of the same key', () => {
+    let triggers = 0;
+    const tracker = new HotkeyTracker({ onTrigger: () => { triggers++; } });
+    tracker.setConfig({ ctrl: false, alt: true, shift: false, key: '' });
+    const down = (code = 'AltLeft', mods = {}) =>
+      tracker.handleKeyDown(keyEvent('keydown', code, { alt: true, time: 100, ...mods }));
+    const up = (code = 'AltLeft', mods = {}) =>
+      tracker.handleKeyUp(keyEvent('keyup', code, { time: 200, ...mods }));
+
+    assert.equal(down(), true);
+    assert.equal(up('AltLeft', { time: 500 }), true);
+    assert.equal(down('AltRight'), true);
+    assert.equal(up('AltRight', { time: 501 }), false);
+
+    for (const interrupt of [
+      () => down('ShiftLeft', { shift: true }),
+      () => down('ControlLeft', { ctrl: true }),
+      () => down('MetaLeft', { meta: true }),
+      () => down('AltRight'),
+      () => down('AltLeft', { repeat: true }),
+      () => up('ShiftLeft', { alt: true }),
+      () => up('AltRight', { alt: true }),
+      () => tracker.cancelAltTap(),
+      () => tracker.reset(),
+    ]) {
+      assert.equal(down(), true);
+      interrupt();
+      assert.equal(up(), false);
+    }
+    assert.equal(down('AltRight', { altGraph: true }), false);
+    assert.equal(up('AltRight'), false);
+    down('KeyA', { alt: false });
+    assert.equal(down(), false);
+    up('KeyA', { alt: true });
+    assert.equal(up(), false);
+    assert.equal(triggers, 1);
+    assert.equal(down(), true);
+    assert.equal(up(), true);
+    assert.equal(triggers, 2);
   });
 
   it('handles e.repeat: returns false when disarmed, true (consumes) when armed', () => {
@@ -1362,6 +1518,7 @@ function createChromeMock() {
   const store = new Map();
   let messageListener = null;
   let connectListener = null;
+  let commandListener = null;
   const tabMessages = [];
   const runtimeBroadcasts = [];
   const ttsEvents = [];
@@ -1421,7 +1578,11 @@ function createChromeMock() {
       },
     },
     commands: {
-      onCommand: { addListener() {} },
+      onCommand: {
+        addListener(fn) {
+          commandListener = fn;
+        },
+      },
     },
     contextMenus: {
       removeAll(cb) {
@@ -1510,7 +1671,10 @@ function createChromeMock() {
     };
   }
 
-  return { chromeMock, store, sendRuntimeMessage, openStreamPort, tabMessages, runtimeBroadcasts, ttsEvents };
+  return {
+    chromeMock, store, sendRuntimeMessage, openStreamPort, tabMessages, runtimeBroadcasts, ttsEvents,
+    fireCommand: (command) => commandListener(command),
+  };
 }
 
 describe('background.ts integration', () => {
@@ -1540,6 +1704,23 @@ describe('background.ts integration', () => {
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
+  });
+
+  it('requests a translation-box toggle from the Chrome shortcut, not from the popup open action', { timeout: 2000 }, async (test) => {
+    const { chromeMock, fireCommand, sendRuntimeMessage } = chromeEnv;
+    test.mock.method(chromeMock.tabs, 'query', async () => [{ id: 7, url: 'https://example.test/' }]);
+    let notifySent;
+    const sent = new Promise((resolve) => {
+      notifySent = resolve;
+    });
+    const send = test.mock.method(chromeMock.tabs, 'sendMessage', async (tabId, payload) => {
+      notifySent({ tabId, payload });
+    });
+    fireCommand('open-translate-box');
+    assert.deepEqual(await sent, { tabId: 7, payload: { type: 'DO_OPEN_BOX', toggle: true } });
+
+    assert.equal((await sendRuntimeMessage({ type: 'OPEN_BOX_ACTIVE' })).ok, true);
+    assert.deepEqual(send.mock.calls[1].arguments, [7, { type: 'DO_OPEN_BOX' }]);
   });
 
   it('GET_SETTINGS returns expected defaults and providers list', async () => {

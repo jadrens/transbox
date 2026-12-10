@@ -747,7 +747,7 @@ chrome.commands.onCommand.addListener((command) => {
     try {
       console.info('[TransBox] 快捷键触发：', command);
       if (command === 'open-translate-box') {
-        await sendToTab({ type: 'DO_OPEN_BOX' });
+        await sendToTab({ type: 'DO_OPEN_BOX', toggle: true });
       } else if (command === 'toggle-page-translate') {
         await sendToTab({ type: 'DO_TOGGLE_PAGE' });
       } else if (command === 'screenshot-ocr') {
