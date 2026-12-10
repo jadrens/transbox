@@ -15,6 +15,7 @@ await esbuild.build({
     types: join(rootDir, 'src/types.ts'),
     i18n: join(rootDir, 'src/i18n.ts'),
     hotkey: join(rootDir, 'src/hotkey.ts'),
+    'box-shortcut': join(rootDir, 'src/content/box-shortcut.ts'),
     latex: join(rootDir, 'src/latex.ts'),
     'translate-provider': join(rootDir, 'src/provider/translate-provider.ts'),
     background: join(rootDir, 'src/background.ts'),
@@ -35,8 +36,26 @@ after(() => {
 const typesMod = await import(pathToFileURL(join(buildDir, 'types.mjs')).href);
 const i18nMod = await import(pathToFileURL(join(buildDir, 'i18n.mjs')).href);
 const hotkeyMod = await import(pathToFileURL(join(buildDir, 'hotkey.mjs')).href);
+const { getOpenBoxShortcutAction } = await import(pathToFileURL(join(buildDir, 'box-shortcut.mjs')).href);
 const { findFormulas, renderLatex } = await import(pathToFileURL(join(buildDir, 'latex.mjs')).href);
 const providerMod = await import(pathToFileURL(join(buildDir, 'translate-provider.mjs')).href);
+
+describe('translation box shortcut', () => {
+  it('switches from AI to translation without closing or replacing its input with a stale selection', () => {
+    assert.equal(getOpenBoxShortcutAction(true, undefined, ''), 'switch-to-translation');
+    assert.equal(getOpenBoxShortcutAction(true, 'old text', 'old text'), 'switch-to-translation');
+  });
+
+  it('translates a different selection in either mode instead of closing', () => {
+    assert.equal(getOpenBoxShortcutAction(false, 'new text', 'old text'), 'translate-selection');
+    assert.equal(getOpenBoxShortcutAction(true, 'new text', 'old text'), 'translate-selection');
+  });
+
+  it('closes an open translation box when the selection is unchanged or absent', () => {
+    assert.equal(getOpenBoxShortcutAction(false, 'old text', 'old text'), 'close');
+    assert.equal(getOpenBoxShortcutAction(false, undefined, 'old text'), 'close');
+  });
+});
 
 describe('LaTeX rendering', () => {
   it('recognizes inline and display LaTeX, including multiline equations', () => {
